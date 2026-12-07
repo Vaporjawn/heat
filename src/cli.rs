@@ -32,6 +32,10 @@ pub struct Cli {
     #[arg(short, long = "match", global = true, value_name = "TEXT")]
     pub filter: Option<String>,
 
+    /// Hide groups whose name or members contain TEXT. Repeatable. Useful for screenshots.
+    #[arg(long, global = true, value_name = "TEXT")]
+    pub hide: Vec<String>,
+
     /// Exit with status 1 when thermal pressure is at least LEVEL (fair, serious, critical).
     #[arg(long, value_name = "LEVEL")]
     pub fail_at: Option<String>,

@@ -53,7 +53,9 @@ pub fn cpu_speed_limit() -> Option<u8> {
 
 /// The hottest distinct sensors, hottest first. Readings outside 1..130 C are noise.
 pub fn hottest_sensors(limit: usize) -> Vec<Sensor> {
-    let components = Components::new_with_refreshed_list();
+    let Ok(components) = Components::new_with_refreshed_list() else {
+        return Vec::new();
+    };
     let mut sensors: Vec<Sensor> = components
         .iter()
         .filter_map(|c| {

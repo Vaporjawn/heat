@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use crate::model::{Group, GroupKind, Member, RawProc};
 
 /// Parents we never climb past: the group root is the child *below* one of these.
-const BOUNDARIES: &[&str] = &[
+const HARD_BOUNDARIES: &[&str] = &[
     "launchd",
     "login",
     "sshd",
@@ -19,19 +19,6 @@ const BOUNDARIES: &[&str] = &[
     "tmux: server",
     "screen",
     "zellij",
-    // shells
-    "zsh",
-    "bash",
-    "fish",
-    "sh",
-    "dash",
-    "tcsh",
-    "csh",
-    "ksh",
-    "nu",
-    "pwsh",
-    "xonsh",
-    "elvish",
     // terminals
     "Terminal",
     "iTerm2",
@@ -50,6 +37,75 @@ const BOUNDARIES: &[&str] = &[
     "claude",
     "codex",
 ];
+
+/// Shells are a boundary only when a person is typing into them. A `sh -c` that `make`
+/// or `npm` started is part of the job, so the climb passes straight through it.
+const SHELLS: &[&str] = &[
+    "zsh", "bash", "fish", "sh", "dash", "tcsh", "csh", "ksh", "nu", "pwsh", "xonsh", "elvish",
+];
+
+/// Programs that only wrap another command; the real job is their child.
+const WRAPPERS: &[&str] = &[
+    "nice",
+    "env",
+    "time",
+    "timeout",
+    "sudo",
+    "caffeinate",
+    "nohup",
+    "taskpolicy",
+    "xcrun",
+    "arch",
+    "command",
+];
+
+fn is_shell(p: &RawProc) -> bool {
+    SHELLS.contains(&display_name(p).as_str())
+}
+
+/// `zsh -c "..."`, `sh -lc "..."`: a shell that exists only to run one command.
+fn is_command_shell(p: &RawProc) -> bool {
+    is_shell(p)
+        && p.cmd
+            .iter()
+            .skip(1)
+            .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c'))
+}
+
+/// A shell with no command and no script: somebody's terminal prompt.
+fn is_interactive_shell(p: &RawProc) -> bool {
+    is_shell(p)
+        && !is_command_shell(p)
+        && p.cmd
+            .iter()
+            .skip(1)
+            .all(|a| a.starts_with('-') || a.is_empty())
+}
+
+fn is_boundary(parent: &RawProc) -> bool {
+    HARD_BOUNDARIES.contains(&display_name(parent).as_str()) || is_interactive_shell(parent)
+}
+
+/// The command a group is "really" running: skip `zsh -c`, `nice`, `env` and friends.
+fn real_command<'a>(root: &'a RawProc, members: &[&'a RawProc]) -> &'a RawProc {
+    let mut current = root;
+    for _ in 0..16 {
+        let wrapper =
+            is_command_shell(current) || WRAPPERS.contains(&display_name(current).as_str());
+        if !wrapper {
+            break;
+        }
+        let next = members
+            .iter()
+            .filter(|m| m.ppid == current.pid && m.pid != current.pid)
+            .max_by(|a, b| a.cpu.total_cmp(&b.cpu).then(b.pid.cmp(&a.pid)));
+        match next {
+            Some(child) => current = child,
+            None => break,
+        }
+    }
+    current
+}
 
 /// Processes `heat throttle` must never touch, whatever their owner.
 pub const PROTECTED: &[&str] = &[
@@ -82,6 +138,7 @@ fn known_daemon(name: &str) -> Option<(&'static str, &'static str)> {
         ("mdworker", "Spotlight indexing", "Spotlight is re-indexing files, often after a big build or checkout writes thousands of files."),
         ("mds_stores", "Spotlight indexing", "Spotlight is re-indexing files, often after a big build or checkout writes thousands of files."),
         ("kernel_task", "kernel_task (macOS cooling)", "kernel_task burns CPU on purpose to starve a hot chip; high usage here means macOS is already throttling."),
+        ("launchd_sim", "iOS Simulator", "A booted simulator runs a whole copy of iOS: hundreds of daemons. Shut it down with `xcrun simctl shutdown all`."),
         ("fseventsd", "File system events (fseventsd)", "Something is writing a lot of files. Watch the build or sync that is touching the disk."),
         ("photoanalysisd", "Photos analysis", "Photos is scanning your library for faces and scenes. It finishes by itself, usually on power."),
         ("mediaanalysisd", "Photos analysis", "Photos is scanning your library for faces and scenes. It finishes by itself, usually on power."),
@@ -110,16 +167,66 @@ pub fn display_name(p: &RawProc) -> String {
 
 /// `Some("Google Chrome")` for any process living inside `/Applications/Google Chrome.app/...`.
 pub fn bundle_of(exe: &str) -> Option<String> {
+    // Only real, installed apps count. A command-line interpreter such as Python.app
+    // lives inside a bundle too, but every script it runs is its own job.
+    let installed =
+        exe.contains("/Applications/") || exe.starts_with("/System/Library/CoreServices/");
+    // `Xcode.app/Contents/Developer/usr/bin/make` is a command-line tool that happens to
+    // ship inside a bundle: a shell job, not the Xcode app.
+    if !installed || exe.contains("/Contents/Developer/") {
+        return None;
+    }
     exe.split('/')
         .find(|part| part.ends_with(".app"))
         .map(|part| part.trim_end_matches(".app").to_string())
 }
 
+#[cfg(test)]
+mod bundle_tests {
+    use super::bundle_of;
+
+    #[test]
+    fn interpreters_inside_app_bundles_are_not_apps() {
+        let python = "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Python";
+        assert_eq!(bundle_of(python), None);
+    }
+
+    #[test]
+    fn developer_tools_inside_xcode_are_not_the_xcode_app() {
+        let make = "/Applications/Xcode.app/Contents/Developer/usr/bin/make";
+        assert_eq!(bundle_of(make), None);
+        assert_eq!(
+            bundle_of("/Applications/Xcode.app/Contents/MacOS/Xcode").as_deref(),
+            Some("Xcode")
+        );
+    }
+
+    #[test]
+    fn user_applications_folder_counts() {
+        assert_eq!(
+            bundle_of("/Users/v/Applications/Foo.app/Contents/MacOS/Foo").as_deref(),
+            Some("Foo")
+        );
+        assert_eq!(
+            bundle_of("/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder").as_deref(),
+            Some("Finder")
+        );
+    }
+}
+
+/// Apple's own daemon and agent folders. `/usr/bin` and `/bin` are deliberately absent:
+/// `make`, `python3` and `bash` live there and a script running on them is *your* job.
 fn is_system_path(exe: &str) -> bool {
-    !exe.starts_with("/usr/local/")
-        && ["/System/", "/usr/", "/Library/Apple/", "/sbin/", "/bin/"]
-            .iter()
-            .any(|prefix| exe.starts_with(prefix))
+    [
+        "/System/",
+        "/usr/libexec/",
+        "/usr/sbin/",
+        "/sbin/",
+        "/Library/Apple/",
+        "/usr/standalone/",
+    ]
+    .iter()
+    .any(|prefix| exe.starts_with(prefix))
 }
 
 /// "cargo build", "python3 mutate.py": the program plus up to two non-flag arguments.
@@ -130,7 +237,12 @@ pub fn describe(p: &RawProc) -> String {
         .iter()
         .skip(1)
         .map(String::as_str)
-        .filter(|a| !a.starts_with('-') && !a.is_empty())
+        .filter(|a| {
+            !a.starts_with('-')
+                && !a.is_empty()
+                && a.len() <= 40
+                && !a.contains(['"', '\'', '{', '(', '=', ' ', ','])
+        })
         .take(2)
         .map(|a| a.rsplit('/').next().unwrap_or(a))
         .collect();
@@ -153,7 +265,7 @@ fn root_of(start: u32, by_pid: &HashMap<u32, &RawProc>) -> u32 {
         }
         match by_pid.get(&proc_.ppid) {
             None => return current,
-            Some(parent) if BOUNDARIES.contains(&display_name(parent).as_str()) => return current,
+            Some(parent) if is_boundary(parent) => return current,
             Some(_) => current = proc_.ppid,
         }
     }
@@ -190,12 +302,13 @@ pub fn build_groups(procs: &[RawProc], my_uid: u32) -> Vec<Group> {
                 None => root_proc.uid != Some(my_uid),
             };
 
-            let known = known_daemon(&root_name)
-                .or_else(|| members.iter().find_map(|m| known_daemon(&display_name(m))));
+            // Only the root names the group. A member called `trustd` does not make a
+            // 265-process iOS Simulator "certificate checks".
+            let known = known_daemon(&root_name);
             let (label, note) = match (known, &bundle) {
                 (Some((label, note)), _) => (label.to_string(), Some(note.to_string())),
                 (None, Some(app)) => (app.clone(), None),
-                (None, None) => (describe(root_proc), None),
+                (None, None) => (describe(real_command(root_proc, &members)), None),
             };
             let kind = if known.is_some() || (system && bundle.is_none()) {
                 GroupKind::System
@@ -365,5 +478,94 @@ mod tests {
         let groups = build_groups(&procs, 501);
         let cargo = groups.iter().find(|g| g.label == "cargo build").unwrap();
         assert!(!cargo.owned);
+    }
+
+    fn sh_c(pid: u32, ppid: u32) -> RawProc {
+        proc_(pid, ppid, "/bin/sh", &["sh", "-c", "cc -c file.c"], 0.0)
+    }
+
+    #[test]
+    fn a_build_tool_keeps_the_shells_it_spawned() {
+        // make -> sh -c -> cc -> cc1 : one build, not three fragments.
+        let procs = vec![
+            proc_(1, 0, "/sbin/launchd", &[], 0.0),
+            proc_(10, 1, "/bin/zsh", &["zsh"], 0.0),
+            proc_(20, 10, "/usr/bin/make", &["make", "-j8", "all"], 2.0),
+            sh_c(21, 20),
+            proc_(22, 21, "/usr/bin/clang", &["clang"], 90.0),
+            sh_c(23, 20),
+            proc_(24, 23, "/usr/bin/clang", &["clang"], 95.0),
+        ];
+        let groups = build_groups(&procs, 501);
+        let make = groups
+            .iter()
+            .find(|g| g.root_pid == 20)
+            .expect("make group");
+        assert_eq!(make.label, "make all");
+        assert_eq!(make.process_count, 5);
+        assert!((make.cpu - 187.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_command_shell_is_named_after_the_command_it_runs() {
+        // claude -> zsh -c -> nice -> cargo -> rustc
+        let procs = vec![
+            proc_(1, 0, "/sbin/launchd", &[], 0.0),
+            proc_(10, 1, "/usr/local/bin/claude", &["claude"], 1.0),
+            proc_(11, 10, "/bin/zsh", &["zsh", "-c", "cargo build"], 0.0),
+            proc_(
+                12,
+                11,
+                "/Users/v/.cargo/bin/cargo",
+                &["cargo", "build", "--release"],
+                3.0,
+            ),
+            proc_(13, 12, "/Users/v/.cargo/bin/rustc", &["rustc"], 200.0),
+        ];
+        let groups = build_groups(&procs, 501);
+        let job = groups.iter().find(|g| g.root_pid == 11).expect("job group");
+        assert_eq!(job.label, "cargo build");
+        assert_eq!(job.process_count, 3);
+    }
+
+    #[test]
+    fn describe_skips_arguments_that_are_data_not_names() {
+        let p = proc_(
+            5,
+            1,
+            "/usr/bin/thing",
+            &[
+                "thing",
+                "(\"en-US\", \"x\")",
+                "key=value",
+                "build",
+                "release",
+            ],
+            0.0,
+        );
+        assert_eq!(describe(&p), "thing build release");
+    }
+
+    #[test]
+    fn a_script_shell_is_a_job_but_a_prompt_is_a_boundary() {
+        let script = proc_(31, 30, "/bin/bash", &["bash", "burn.sh"], 0.0);
+        let prompt = proc_(30, 1, "/bin/zsh", &["-zsh"], 0.0);
+        assert!(!is_interactive_shell(&script));
+        assert!(is_interactive_shell(&prompt));
+        assert!(is_interactive_shell(&proc_(
+            32,
+            1,
+            "/bin/zsh",
+            &["zsh", "-l"],
+            0.0
+        )));
+        assert!(is_command_shell(&sh_c(33, 1)));
+        assert!(is_command_shell(&proc_(
+            34,
+            1,
+            "/bin/zsh",
+            &["zsh", "-lc", "x"],
+            0.0
+        )));
     }
 }

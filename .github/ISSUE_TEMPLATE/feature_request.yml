@@ -1,0 +1,23 @@
+name: Feature request
+description: An idea that would make heat answer "why is my Mac hot?" better
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What were you trying to figure out?
+      description: Describe the situation, not the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like heat to do?
+    validations:
+      required: false
+  - type: checkboxes
+    id: root
+    attributes:
+      label: Constraints
+      options:
+        - label: I understand heat avoids needing root, so ideas that need sudo are a harder sell.

@@ -248,21 +248,24 @@ pub fn render_snapshot(snapshot: &Snapshot, style: &Style, view: &View) -> Strin
         ));
     }
 
-    let ratio = if cores == 0 {
+    let busy = if cores == 0 {
         0.0
     } else {
-        snapshot.load.one / cores as f64
+        (snapshot.total_cpu_percent / (cores as f32 * 100.0)).clamp(0.0, 1.0)
     };
     out.push_str(&format!(
-        " {}{:.1}  {:.1}  {:.1}   {}\n",
-        label(style, "LOAD"),
-        snapshot.load.one,
-        snapshot.load.five,
-        snapshot.load.fifteen,
-        style.fg(
-            heat_color(((ratio - 0.5) / 2.0) as f32),
-            &format!("{ratio:.1}× your cores")
-        )
+        " {}{}  {}\n",
+        label(style, "CPU"),
+        bar(style, busy, 20),
+        style.fg(heat_color(busy), &format!("{:.0}% busy", busy * 100.0)),
+    ));
+    out.push_str(&format!(
+        " {}{}\n",
+        label(style, "LOAD AVG"),
+        style.dim(&format!(
+            "{:.1}  {:.1}  {:.1}",
+            snapshot.load.one, snapshot.load.five, snapshot.load.fifteen
+        )),
     ));
     if let Some(trend) = view.trend {
         out.push_str(&format!(
@@ -279,9 +282,9 @@ pub fn render_snapshot(snapshot: &Snapshot, style: &Style, view: &View) -> Strin
     out.push('\n');
     out.push_str(&format!(
         " {}{}{}\n",
-        style.bold("WHO IS MAKING IT HOT"),
-        " ".repeat(WIDTH - 20 - 31),
-        style.dim("CPU     % OF MACHINE")
+        style.bold(&pad_right("WHO IS MAKING IT HOT", 43)),
+        style.dim("CPU"),
+        style.dim("  % OF MACHINE")
     ));
 
     if snapshot.groups.is_empty() {
@@ -321,13 +324,18 @@ pub fn render_snapshot(snapshot: &Snapshot, style: &Style, view: &View) -> Strin
             out.push_str(&format!("     {}\n", style.dim(&truncate(note, WIDTH - 8))));
         }
     }
-    if snapshot.groups.len() > view.top {
+    let hidden_busy = snapshot
+        .groups
+        .iter()
+        .skip(view.top)
+        .filter(|g| g.cpu >= 1.0)
+        .count();
+    if hidden_busy > 0 {
         out.push_str(&format!(
             "     {}\n",
             style.dim(&format!(
-                "+{} quieter groups (use --top {})",
-                snapshot.groups.len() - view.top,
-                snapshot.groups.len()
+                "+{hidden_busy} quieter groups (use --top {})",
+                view.top + hidden_busy
             ))
         ));
     }
@@ -340,14 +348,7 @@ pub fn render_snapshot(snapshot: &Snapshot, style: &Style, view: &View) -> Strin
         } else {
             " ".to_string()
         };
-        out.push_str(&format!(
-            " {marker} {}\n",
-            if i == 0 {
-                style.bold(line)
-            } else {
-                style.bold(line)
-            }
-        ));
+        out.push_str(&format!(" {marker} {}\n", style.bold(line)));
     }
     if let Some(tip) = &snapshot.tip {
         for (i, line) in wrap(tip, WIDTH - 4).iter().enumerate() {
@@ -556,8 +557,8 @@ mod tests {
             "SERIOUS",
             "CPU capped at 75%",
             "PMU tdie3 71°C",
-            "fan 0 2,310 rpm (24%)",
-            "1.8× your cores",
+            "fan 0 2,310 rpm (23%)",
+            "78% busy",
             "cargo build",
             "1,240%",
             "17 processes: rustc ×14 · sccache ×2",
@@ -654,7 +655,7 @@ mod tests {
 
     #[test]
     fn sparkline_scales_and_clips() {
-        assert_eq!(sparkline(&[0.0, 800.0, 1600.0], 1600.0, 10), "▁▄█");
+        assert_eq!(sparkline(&[0.0, 800.0, 1600.0], 1600.0, 10), "▁▅█");
         assert_eq!(sparkline(&[1.0, 2.0, 3.0, 4.0], 4.0, 2).chars().count(), 2);
         assert_eq!(sparkline(&[5.0], 0.0, 4), "▁");
     }

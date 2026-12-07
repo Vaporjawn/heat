@@ -20,15 +20,15 @@ pub fn run(
     interval: Duration,
     style: Style,
     top: usize,
-    filter: Option<&str>,
+    filter: &snapshot::Filter,
 ) -> Result<(), String> {
     if !std::io::stdout().is_terminal() {
         return Err("`heat watch` needs a terminal. Use `heat --json` for scripts.".to_string());
     }
     // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
     unsafe {
-        libc::signal(libc::SIGINT, on_signal as usize);
-        libc::signal(libc::SIGTERM, on_signal as usize);
+        libc::signal(libc::SIGINT, on_signal as *const () as usize);
+        libc::signal(libc::SIGTERM, on_signal as *const () as usize);
     }
 
     let mut system = procs::primed_system();

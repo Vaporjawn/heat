@@ -126,22 +126,51 @@ pub fn plan(
         .collect();
 
     if let Some(root) = options.pid {
-        let pids: Vec<u32> = subtree(root, procs)
-            .into_iter()
-            .filter(|p| !never.contains(p) && owned_pid.contains(p))
-            .collect();
-        if !pids.is_empty() {
-            let cpu = procs
-                .iter()
-                .filter(|p| pids.contains(&p.pid))
-                .map(|p| p.cpu)
-                .sum();
-            let label = procs
-                .iter()
-                .find(|p| p.pid == root)
-                .map(crate::group::describe)
-                .unwrap_or_else(|| format!("pid {root}"));
-            plan.targets.push(Target { label, cpu, pids });
+        let root_proc = procs.iter().find(|p| p.pid == root);
+        let label = root_proc
+            .map(crate::group::describe)
+            .unwrap_or_else(|| format!("pid {root}"));
+        let cpu: f32 = subtree(root, procs)
+            .iter()
+            .filter_map(|pid| procs.iter().find(|p| p.pid == *pid))
+            .map(|p| p.cpu)
+            .sum();
+        let skip = |reason| Skipped {
+            label: label.clone(),
+            cpu,
+            reason,
+        };
+        let protected =
+            |p: &RawProc| root <= 1 || PROTECTED.contains(&crate::group::display_name(p).as_str());
+        match root_proc {
+            None => plan.skipped.push(skip("no such process")),
+            Some(p) if p.pid <= 1 || protected(p) => {
+                plan.skipped.push(skip("protected macOS process"))
+            }
+            Some(_) if !owned_pid.contains(&root) => plan
+                .skipped
+                .push(skip("owned by another user (needs sudo)")),
+            Some(_) => {
+                let pids: Vec<u32> = subtree(root, procs)
+                    .into_iter()
+                    .filter(|p| !never.contains(p) && owned_pid.contains(p))
+                    .filter(|p| {
+                        procs.iter().find(|q| q.pid == *p).is_some_and(|q| {
+                            !PROTECTED.contains(&crate::group::display_name(q).as_str())
+                        })
+                    })
+                    .collect();
+                if pids.is_empty() {
+                    plan.skipped
+                        .push(skip("that is heat itself or the shell running it"));
+                } else {
+                    plan.targets.push(Target {
+                        label: label.clone(),
+                        cpu,
+                        pids,
+                    });
+                }
+            }
         }
         return plan;
     }
@@ -190,12 +219,44 @@ fn last_errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
-/// Darwin background flag: `Some(true)` if the process is in the background class.
+extern "C" {
+    fn proc_pidinfo(
+        pid: libc::c_int,
+        flavor: libc::c_int,
+        arg: u64,
+        buffer: *mut libc::c_void,
+        size: libc::c_int,
+    ) -> libc::c_int;
+}
+
+const PROC_PIDTBSDINFO: libc::c_int = 3;
+const PROC_BSDINFO_SIZE: usize = 136;
+/// `pbi_flags` bits: the process put itself in the background / another process did.
+const PROC_FLAG_DARWINBG: u32 = 0x8000;
+const PROC_FLAG_EXT_DARWINBG: u32 = 0x10000;
+
+/// Whether the kernel has the process in the Darwin background class.
+///
+/// `getpriority(PRIO_DARWIN_PROCESS)` cannot be trusted for this (it reads 0 even after a
+/// successful `setpriority`, verified against a real process), so read the BSD process flags
+/// from libproc instead.
 pub fn is_background(pid: u32) -> Option<bool> {
-    set_errno_zero();
-    // SAFETY: plain syscall wrapper with integer arguments.
-    let value = unsafe { libc::getpriority(PRIO_DARWIN_PROCESS, pid as libc::id_t) };
-    (value != -1 || last_errno() == 0).then_some(value == 1)
+    let mut buffer = [0u8; PROC_BSDINFO_SIZE];
+    // SAFETY: the buffer is exactly the size libproc is told it has.
+    let written = unsafe {
+        proc_pidinfo(
+            pid as libc::c_int,
+            PROC_PIDTBSDINFO,
+            0,
+            buffer.as_mut_ptr().cast(),
+            PROC_BSDINFO_SIZE as libc::c_int,
+        )
+    };
+    if written != PROC_BSDINFO_SIZE as libc::c_int {
+        return None;
+    }
+    let flags = u32::from_ne_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]);
+    Some(flags & (PROC_FLAG_DARWINBG | PROC_FLAG_EXT_DARWINBG) != 0)
 }
 
 pub fn nice_of(pid: u32) -> Option<i32> {

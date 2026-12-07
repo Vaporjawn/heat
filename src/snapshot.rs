@@ -50,7 +50,7 @@ pub fn host() -> Host {
             .unwrap_or_else(|| "Unknown CPU".to_string()),
         os: format!(
             "macOS {}",
-            System::os_version().unwrap_or_else(|| "?".to_string())
+            System::os_version().unwrap_or_else(|_| "?".to_string())
         ),
         logical_cores: std::thread::available_parallelism()
             .map(|n| n.get())
@@ -67,19 +67,45 @@ fn matches_filter(group: &crate::model::Group, needle: &str) -> bool {
             .any(|m| m.name.to_lowercase().contains(&needle))
 }
 
+/// Which groups to look at. The verdict is about what you are looking at, so it follows the filter.
+#[derive(Debug, Clone, Default)]
+pub struct Filter {
+    /// Keep only groups whose name or members contain this text.
+    pub include: Option<String>,
+    /// Drop groups whose name or members contain any of these (handy for screenshots).
+    pub hide: Vec<String>,
+}
+
+impl Filter {
+    pub fn keeps(&self, group: &crate::model::Group) -> bool {
+        self.include
+            .as_deref()
+            .is_none_or(|needle| matches_filter(group, needle))
+            && !self.hide.iter().any(|needle| matches_filter(group, needle))
+    }
+}
+
 /// Build a full snapshot from an already-sampled process list.
-pub fn build(procs_list: &[RawProc], filter: Option<&str>) -> Snapshot {
+pub fn build(procs_list: &[RawProc], filter: &Filter) -> Snapshot {
     let host = host();
-    let mut groups = build_groups(procs_list, procs::my_uid());
+    // A monitor must not blame itself for the CPU it spends looking.
+    let me = std::process::id();
+    let observed: Vec<RawProc> = procs_list.iter().filter(|p| p.pid != me).cloned().collect();
+    let mut groups = build_groups(&observed, procs::my_uid());
     let total_cpu: f32 = groups.iter().map(|g| g.cpu).sum();
 
     let pressure = thermal::pressure();
-    let load_avg = System::load_average();
-    let load = Load {
-        one: load_avg.one,
-        five: load_avg.five,
-        fifteen: load_avg.fifteen,
-    };
+    let load = System::load_average()
+        .map(|l| Load {
+            one: l.one,
+            five: l.five,
+            fifteen: l.fifteen,
+        })
+        .unwrap_or(Load {
+            one: 0.0,
+            five: 0.0,
+            fifteen: 0.0,
+        });
     let thermal = Thermal {
         pressure,
         cpu_speed_limit_percent: thermal::cpu_speed_limit(),
@@ -87,18 +113,16 @@ pub fn build(procs_list: &[RawProc], filter: Option<&str>) -> Snapshot {
         fans: fans::read_fans(),
     };
 
+    groups.retain(|g| filter.keeps(g));
+
     let verdict_text = verdict::verdict(
         pressure,
         thermal.cpu_speed_limit_percent,
-        load.one,
+        total_cpu,
         host.logical_cores,
         &groups,
     );
-    let tip = verdict::tip(pressure, load.one, host.logical_cores, &groups);
-
-    if let Some(needle) = filter {
-        groups.retain(|g| matches_filter(g, needle));
-    }
+    let tip = verdict::tip(pressure, total_cpu, host.logical_cores, &groups);
 
     Snapshot {
         version: env!("CARGO_PKG_VERSION"),
@@ -109,5 +133,62 @@ pub fn build(procs_list: &[RawProc], filter: Option<&str>) -> Snapshot {
         groups,
         verdict: verdict_text,
         tip,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proc_(pid: u32, ppid: u32, exe: &str, cpu: f32) -> RawProc {
+        RawProc {
+            pid,
+            ppid,
+            name: exe.rsplit('/').next().unwrap().to_string(),
+            exe: Some(exe.to_string()),
+            cmd: vec![],
+            cpu,
+            rss: 0,
+            uid: Some(procs::my_uid()),
+            start_time: 0,
+        }
+    }
+
+    #[test]
+    fn heat_does_not_count_its_own_cpu() {
+        let me = std::process::id();
+        let list = vec![
+            proc_(me, 1, "/usr/local/bin/heat", 500.0),
+            proc_(me + 100_000, 1, "/usr/local/bin/other", 40.0),
+        ];
+        let snap = build(&list, &Filter::default());
+        assert!(
+            (snap.total_cpu_percent - 40.0).abs() < 0.01,
+            "{}",
+            snap.total_cpu_percent
+        );
+        assert!(snap.groups.iter().all(|g| g.root_pid != me));
+    }
+
+    #[test]
+    fn filter_applies_to_the_verdict_too() {
+        let list = vec![
+            proc_(900_001, 1, "/usr/local/bin/alpha", 300.0),
+            proc_(900_002, 1, "/usr/local/bin/beta", 200.0),
+        ];
+        let only_beta = Filter {
+            include: Some("beta".into()),
+            hide: vec![],
+        };
+        let snap = build(&list, &only_beta);
+        assert_eq!(snap.groups.len(), 1);
+        assert!(!snap.verdict.contains("alpha"), "{}", snap.verdict);
+        let hide_alpha = Filter {
+            include: None,
+            hide: vec!["alpha".into()],
+        };
+        let snap = build(&list, &hide_alpha);
+        assert!(snap.groups.iter().all(|g| g.label != "alpha"));
+        assert!(!snap.verdict.contains("alpha"), "{}", snap.verdict);
     }
 }

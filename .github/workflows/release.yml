@@ -1,0 +1,70 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: macos-latest
+    strategy:
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package
+        env:
+          TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          name="heat-${TAG}-${TARGET}"
+          mkdir -p dist
+          tar -czf "dist/${name}.tar.gz" -C "target/${TARGET}/release" heat
+          (cd dist && shasum -a 256 "${name}.tar.gz" > "${name}.tar.gz.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: heat-${{ matrix.target }}
+          path: dist/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+      - name: Update Homebrew tap
+        env:
+          TAG: ${{ github.ref_name }}
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "HOMEBREW_TAP_TOKEN is not set; skipping the tap update."
+            exit 0
+          fi
+          version="${TAG#v}"
+          arm_sha=$(cut -d' ' -f1 "dist/heat-${TAG}-aarch64-apple-darwin.tar.gz.sha256")
+          x86_sha=$(cut -d' ' -f1 "dist/heat-${TAG}-x86_64-apple-darwin.tar.gz.sha256")
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/Vaporjawn/homebrew-tap.git" tap
+          bash scripts/make-formula.sh "$version" "$arm_sha" "$x86_sha" > tap/Formula/heat.rb
+          cd tap
+          git config user.name "heat release bot"
+          git config user.email "victor.williams.dev@gmail.com"
+          git add Formula/heat.rb
+          git commit -m "heat ${version}"
+          git push

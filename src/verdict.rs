@@ -44,16 +44,12 @@ fn culprits(groups: &[Group]) -> Vec<&Group> {
 pub fn verdict(
     pressure: Pressure,
     speed_limit: Option<u8>,
-    load_one: f64,
+    total_cpu: f32,
     cores: usize,
     groups: &[Group],
 ) -> String {
     let blamed = culprits(groups);
-    let load_ratio = if cores == 0 {
-        0.0
-    } else {
-        load_one / cores as f64
-    };
+    let busy_percent = share_of_machine(total_cpu, cores);
     let kernel_task_busy = groups
         .iter()
         .any(|g| g.label.starts_with("kernel_task") && g.cpu >= 100.0);
@@ -109,17 +105,17 @@ pub fn verdict(
     } else if kernel_task_busy && pressure.is_hot() {
         out.push_str(" kernel_task is busy because macOS is throttling to cool the chip.");
     }
-    if !pressure.is_hot() && load_ratio > 1.5 {
+    if !pressure.is_hot() && busy_percent >= 60.0 {
         out.push_str(&format!(
-            " Load is {load_ratio:.1}x your cores, so it may warm up if this keeps going."
+            " The machine is {busy_percent:.0}% busy, so it may warm up if this keeps going."
         ));
     }
     out
 }
 
 /// A concrete next step, only when `heat throttle` could actually help.
-pub fn tip(pressure: Pressure, load_one: f64, cores: usize, groups: &[Group]) -> Option<String> {
-    let overloaded = cores > 0 && load_one / cores as f64 > 1.5;
+pub fn tip(pressure: Pressure, total_cpu: f32, cores: usize, groups: &[Group]) -> Option<String> {
+    let overloaded = share_of_machine(total_cpu, cores) >= 60.0;
     if !pressure.is_hot() && !overloaded {
         return None;
     }
@@ -240,11 +236,19 @@ mod tests {
     }
 
     #[test]
-    fn busy_but_cool_warns_about_load() {
-        let groups = [group("cargo build", GroupKind::Task, 400.0, 6)];
-        let v = verdict(Pressure::Nominal, None, 40.0, 16, &groups);
+    fn busy_but_cool_warns_when_the_machine_is_nearly_full() {
+        let groups = [group("cargo build", GroupKind::Task, 1400.0, 6)];
+        let v = verdict(Pressure::Nominal, None, 1400.0, 16, &groups);
         assert!(v.starts_with("Not hot."), "{v}");
-        assert!(v.contains("2.5x your cores"));
+        assert!(v.contains("88% busy"), "{v}");
+    }
+
+    #[test]
+    fn a_big_load_average_alone_says_nothing() {
+        // macOS load average counts blocked threads; only real CPU use matters here.
+        let groups = [group("cargo build", GroupKind::Task, 300.0, 3)];
+        let v = verdict(Pressure::Nominal, None, 300.0, 16, &groups);
+        assert!(!v.contains("busy"), "{v}");
     }
 
     #[test]

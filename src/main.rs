@@ -21,6 +21,13 @@ fn color_enabled(no_color_flag: bool) -> bool {
     std::io::stdout().is_terminal()
 }
 
+fn filter(cli: &Cli) -> snapshot::Filter {
+    snapshot::Filter {
+        include: cli.filter.clone(),
+        hide: cli.hide.clone(),
+    }
+}
+
 fn parse_level(text: &str) -> Result<Pressure, String> {
     match text.to_ascii_lowercase().as_str() {
         "fair" => Ok(Pressure::Fair),
@@ -51,7 +58,7 @@ fn run_throttle(args: &ThrottleArgs, cli: &Cli, style: &Style) -> Result<(), Str
     print!("{}", render_plan(&plan, style, args.dry_run));
     if args.dry_run || plan.targets.is_empty() {
         if args.dry_run && !plan.targets.is_empty() {
-            println!("\n   {}", "Dry run: nothing was changed.");
+            println!("\n   Dry run: nothing was changed.");
         }
         return Ok(());
     }
@@ -91,7 +98,7 @@ fn run() -> Result<ExitCode, String> {
         }
         Some(Command::Watch { interval }) => {
             let interval = Duration::from_secs_f64(interval.clamp(0.2, 60.0));
-            watch::run(interval, style, cli.top, cli.filter.as_deref())?;
+            watch::run(interval, style, cli.top, &filter(&cli))?;
             return Ok(ExitCode::SUCCESS);
         }
         Some(Command::Throttle(args)) => {
@@ -106,7 +113,7 @@ fn run() -> Result<ExitCode, String> {
     }
 
     let processes = procs::sample(Duration::from_millis(cli.sample));
-    let snap = snapshot::build(&processes, cli.filter.as_deref());
+    let snap = snapshot::build(&processes, &filter(&cli));
 
     if matches!(cli.command, Some(Command::Line)) {
         println!(
@@ -143,6 +150,12 @@ fn run() -> Result<ExitCode, String> {
 }
 
 fn main() -> ExitCode {
+    // `heat | head` closes the pipe early; die quietly like every other Unix tool
+    // instead of panicking inside `println!`.
+    // SAFETY: resetting a signal disposition to its default before any threads exist.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     match run() {
         Ok(code) => code,
         Err(message) => {

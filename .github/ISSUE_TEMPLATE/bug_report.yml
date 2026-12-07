@@ -1,0 +1,33 @@
+name: Bug report
+description: Something is wrong, missing or misleading in heat's output
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you expect, and what did you see instead?
+    validations:
+      required: true
+  - type: textarea
+    id: json
+    attributes:
+      label: Output of `heat --json`
+      description: Remove anything private (process names can reveal project names).
+      render: json
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Mac and macOS
+      placeholder: "MacBook Pro M3 Pro, macOS 15.4"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: heat version
+      placeholder: "heat --version"
+    validations:
+      required: true

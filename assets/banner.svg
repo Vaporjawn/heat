@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-label="heat: why is my Mac hot?">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d1117"/>
+      <stop offset="1" stop-color="#161b22"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.2" cy="0.55" r="0.55">
+      <stop offset="0" stop-color="#ff6a00" stop-opacity="0.34"/>
+      <stop offset="0.55" stop-color="#d00000" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#d00000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="flame" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#d00000"/>
+      <stop offset="0.45" stop-color="#fb5607"/>
+      <stop offset="1" stop-color="#ffbe0b"/>
+    </linearGradient>
+    <linearGradient id="core" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#ff7b00"/>
+      <stop offset="1" stop-color="#fff3b0"/>
+    </linearGradient>
+    <linearGradient id="word" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffbe0b"/>
+      <stop offset="0.5" stop-color="#fb5607"/>
+      <stop offset="1" stop-color="#ff3d3d"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1280" height="360" rx="18" fill="url(#bg)"/>
+  <rect width="1280" height="360" rx="18" fill="url(#glow)"/>
+  <rect x="0.5" y="0.5" width="1279" height="359" rx="18" fill="none" stroke="#30363d"/>
+
+  <!-- flame -->
+  <g transform="translate(96 54) scale(1.0)">
+    <path d="M100 8 C108 52 168 84 168 156 C168 208 138 246 100 246 C62 246 32 208 32 156 C32 118 52 98 66 70 C74 98 88 108 96 108 C104 80 92 44 100 8 Z" fill="url(#flame)"/>
+    <path d="M100 120 C106 148 134 160 134 192 C134 218 118 232 100 232 C82 232 66 218 66 192 C66 170 80 160 88 142 C94 154 98 156 100 156 C104 146 98 134 100 120 Z" fill="url(#core)"/>
+  </g>
+
+  <!-- wordmark -->
+  <text x="330" y="190" font-family="-apple-system, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="150" font-weight="800" letter-spacing="-4" fill="url(#word)">heat</text>
+  <text x="334" y="246" font-family="-apple-system, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="38" font-weight="600" fill="#e6edf3">Why is my Mac hot?</text>
+  <text x="334" y="292" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="19" fill="#8b949e">thermal pressure · fans · the culprit process tree · one-command throttle</text>
+
+  <!-- gauge -->
+  <g transform="translate(1004 118)">
+    <rect x="0"   y="0" width="46" height="26" rx="6" fill="#2ea043"/>
+    <rect x="56"  y="0" width="46" height="26" rx="6" fill="#d29922"/>
+    <rect x="112" y="0" width="46" height="26" rx="6" fill="#fb5607"/>
+    <rect x="168" y="0" width="46" height="26" rx="6" fill="#30363d"/>
+    <text x="0" y="72" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="22" font-weight="700" fill="#fb5607">SERIOUS</text>
+    <text x="0" y="104" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="17" fill="#8b949e">cargo build  1,240%</text>
+  </g>
+</svg>
